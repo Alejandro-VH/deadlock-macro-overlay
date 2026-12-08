@@ -368,6 +368,7 @@ fn main() -> eframe::Result<()> {
                 game_running_flag,
                 ocr_rx,
             );
+            app.dpi_scale = dpi_scale;
             app.screen_w = screen_w;
             app.screen_h = screen_h;
 

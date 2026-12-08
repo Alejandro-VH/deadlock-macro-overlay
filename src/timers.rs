@@ -540,17 +540,12 @@ impl MacroScheduler {
 }
 
 /// Lifecycle state of the match session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum MatchState {
+    #[default]
     Waiting,
     InMatch,
     UnsupportedMode(String),
-}
-
-impl Default for MatchState {
-    fn default() -> Self {
-        Self::Waiting
-    }
 }
 
 /// Noise-filtering and drift-compensating match clock.
@@ -587,7 +582,11 @@ impl ClockFilter {
         self.match_state = MatchState::UnsupportedMode(mode_name.to_string());
         self.is_active = false;
         self.current_seconds = 0;
+        self.pending_candidate = None;
+        self.consecutive_reads = 0;
         self.inactivity_ticks = 0;
+        self.is_paused = false;
+        self.stale_reads = 0;
     }
 
     pub fn is_paused(&self) -> bool {
@@ -620,16 +619,18 @@ impl ClockFilter {
                 if self.stale_reads >= 5 {
                     self.is_paused = true;
                 }
-            } else {
-                self.stale_reads = 0;
-                self.is_paused = false;
+                self.pending_candidate = None;
+                self.consecutive_reads = 0;
+                return false;
             }
 
             if diff <= 3 {
                 self.current_seconds = raw;
                 self.pending_candidate = None;
                 self.consecutive_reads = 0;
-                return raw != prev;
+                self.stale_reads = 0;
+                self.is_paused = false;
+                return true;
             }
 
             if let Some(pending) = self.pending_candidate {
@@ -639,7 +640,9 @@ impl ClockFilter {
                         self.current_seconds = raw;
                         self.pending_candidate = None;
                         self.consecutive_reads = 0;
-                        return raw != prev;
+                        self.stale_reads = 0;
+                        self.is_paused = false;
+                        return true;
                     }
                 } else {
                     self.pending_candidate = Some(raw);

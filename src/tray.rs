@@ -104,7 +104,6 @@ unsafe extern "system" fn tray_window_proc(
                     }
                     if action == TrayAction::ExitApp {
                         remove_tray_icon();
-                        std::process::exit(0);
                     }
                 }
             }

@@ -137,8 +137,20 @@ impl HeroTracker {
         let path = custom_log_path.or_else(Self::find_default_deadlock_log_path);
         let (initial_offset, initial_created) = if let Some(ref p) = path {
             if let Ok(m) = std::fs::metadata(p) {
-                // Read last 64 KB so games already in progress are detected immediately on startup
-                (m.len().saturating_sub(64 * 1024), m.created().ok())
+                let len = m.len();
+                let mut offset = len.saturating_sub(64 * 1024);
+                if offset > 0 {
+                    if let Ok(f) = File::open(p) {
+                        let mut reader = BufReader::new(f);
+                        if reader.seek(SeekFrom::Start(offset)).is_ok() {
+                            let mut discard = Vec::new();
+                            if let Ok(skipped) = reader.read_until(b'\n', &mut discard) {
+                                offset = offset.saturating_add(skipped as u64);
+                            }
+                        }
+                    }
+                }
+                (offset, m.created().ok())
             } else {
                 (0, None)
             }
@@ -190,7 +202,9 @@ impl HeroTracker {
         let file_len = metadata.len();
         let created = metadata.created().ok();
 
-        if (self.last_created.is_some() && created != self.last_created)
+        if self.last_created.is_none() && created.is_some() {
+            self.last_created = created;
+        } else if (self.last_created.is_some() && created != self.last_created)
             || file_len < self.last_offset
         {
             // File was truncated or recreated on game restart
@@ -206,20 +220,21 @@ impl HeroTracker {
         let mut latest_detected = None;
         let mut match_ended = false;
         let mut detected_mode = None;
-        let mut line = String::new();
+        let mut raw_buf = Vec::new();
         let mut current_pos = self.last_offset;
 
-        while let Ok(bytes_read) = reader.read_line(&mut line) {
+        while let Ok(bytes_read) = reader.read_until(b'\n', &mut raw_buf) {
             if bytes_read == 0 {
                 break;
             }
 
             // Do not consume incomplete lines written mid-flight
-            if !line.ends_with('\n') && !line.ends_with('\r') {
+            if !raw_buf.ends_with(b"\n") && !raw_buf.ends_with(b"\r") {
                 break;
             }
 
             current_pos += bytes_read as u64;
+            let line = String::from_utf8_lossy(&raw_buf);
 
             if let Some(mode) = parse_game_mode_from_log_line(&line) {
                 detected_mode = Some(mode);
@@ -246,9 +261,11 @@ impl HeroTracker {
                     };
                 }
                 latest_detected = Some(display);
-                match_ended = false;
+                if detected_mode != Some(DetectedGameMode::Hideout) {
+                    match_ended = false;
+                }
             }
-            line.clear();
+            raw_buf.clear();
         }
 
         self.last_offset = current_pos;

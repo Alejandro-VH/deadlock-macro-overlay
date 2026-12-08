@@ -320,3 +320,69 @@ fn test_poll_log_events_reports_detected_game_mode() {
 
     let _ = std::fs::remove_file(log_file);
 }
+
+#[test]
+fn test_tracker_survives_non_utf8_bytes() {
+    let dir = std::env::temp_dir().join("deadlock_test_non_utf8");
+    let _ = std::fs::create_dir_all(&dir);
+    let log_file = dir.join("console.log");
+
+    {
+        let mut f = File::create(&log_file).unwrap();
+        writeln!(f, "Initial log line").unwrap();
+    }
+
+    let mut tracker = HeroTracker::new(Some(log_file.clone()));
+
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log_file)
+            .unwrap();
+        f.write_all(b"Player chat with invalid utf8: \xFF\xFE\xFD\n").unwrap();
+        writeln!(
+            f,
+            "Attempting to spawn hero hero_atlas (1). GameState is 7"
+        )
+        .unwrap();
+    }
+
+    let (detected, match_ended, _) = tracker.poll_log_events();
+    assert_eq!(detected, Some("Abrams".to_string()));
+    assert!(!match_ended);
+
+    let _ = std::fs::remove_file(log_file);
+}
+
+#[test]
+fn test_poll_log_events_hideout_followed_by_spawn_keeps_match_ended() {
+    let dir = std::env::temp_dir().join("deadlock_test_hideout_spawn_batch");
+    let _ = std::fs::create_dir_all(&dir);
+    let log_file = dir.join("console.log");
+
+    {
+        let mut f = File::create(&log_file).unwrap();
+        writeln!(f, "Initial log line").unwrap();
+    }
+
+    let mut tracker = HeroTracker::new(Some(log_file.clone()));
+
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log_file)
+            .unwrap();
+        writeln!(f, "Loading map \"dl_hideout\"").unwrap();
+        writeln!(
+            f,
+            "Attempting to spawn hero hero_hornet (3). GameState is 7"
+        )
+        .unwrap();
+    }
+
+    let (_detected, match_ended, mode) = tracker.poll_log_events();
+    assert!(match_ended);
+    assert_eq!(mode, Some(DetectedGameMode::Hideout));
+
+    let _ = std::fs::remove_file(log_file);
+}

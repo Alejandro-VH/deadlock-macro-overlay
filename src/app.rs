@@ -17,50 +17,38 @@ pub enum RebindTarget {
     Passthrough,
 }
 
-pub fn poll_key_for_rebinding(allow_tab: bool) -> Option<u16> {
+fn rebind_candidate_vks(allow_tab: bool) -> Vec<u16> {
+    let mut vks = vec![0x1B]; // Esc
+    if allow_tab {
+        vks.push(0x09); // Tab
+    }
+    vks.extend([0x05, 0x06, 0x04]); // Mouse side/middle buttons
+    vks.extend(0x70..=0x7B); // F1..F12
+    vks.extend(0x41..=0x5A); // A..Z
+    vks.extend(0x30..=0x39); // 0..9
+    vks.extend([0x14, 0x20, 0x12, 0x11, 0x10]); // CapsLock, Space, Alt, Ctrl, Shift
+    vks
+}
+
+pub fn collect_pressed_rebind_keys(allow_tab: bool) -> HashSet<u16> {
+    let mut pressed = HashSet::new();
     unsafe {
-        // Esc cancels rebinding
-        if (GetAsyncKeyState(0x1B) as u16 & 0x8000) != 0 {
-            return Some(0);
-        }
-        // Tab (0x09) permitted when specifically rebinding passthrough key
-        if allow_tab && (GetAsyncKeyState(0x09) as u16 & 0x8000) != 0 {
-            return Some(0x09);
-        }
-        // Mouse side buttons
-        if (GetAsyncKeyState(0x05) as u16 & 0x8000) != 0 {
-            return Some(0x05);
-        }
-        if (GetAsyncKeyState(0x06) as u16 & 0x8000) != 0 {
-            return Some(0x06);
-        }
-        if (GetAsyncKeyState(0x04) as u16 & 0x8000) != 0 {
-            return Some(0x04);
-        }
-        // Function keys F1..F12
-        for vk in 0x70..=0x7B {
-            if (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 {
-                return Some(vk as u16);
+        for vk in rebind_candidate_vks(allow_tab) {
+            if (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 {
+                pressed.insert(vk);
             }
         }
-        // Letters A..Z
-        for vk in 0x41..=0x5A {
-            if (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 {
-                return Some(vk as u16);
-            }
-        }
-        // Digits 0..9
-        for vk in 0x30..=0x39 {
-            if (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 {
-                return Some(vk as u16);
-            }
-        }
-        // Modifiers / special keys: CapsLock (0x14), Space (0x20), Alt (0x12), Ctrl (0x11), Shift (0x10)
-        // Note: Tab (0x09) is excluded to prevent accidental assignment during in-game Tab passthrough
-        for &vk in &[0x14, 0x20, 0x12, 0x11, 0x10] {
-            if (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 {
-                return Some(vk as u16);
-            }
+    }
+    pressed
+}
+
+pub fn poll_key_for_rebinding(allow_tab: bool, blocked: &mut HashSet<u16>) -> Option<u16> {
+    let pressed = collect_pressed_rebind_keys(allow_tab);
+    blocked.retain(|k| pressed.contains(k));
+
+    for vk in rebind_candidate_vks(allow_tab) {
+        if pressed.contains(&vk) && !blocked.contains(&vk) {
+            return Some(if vk == 0x1B { 0 } else { vk });
         }
     }
     None
@@ -81,12 +69,14 @@ pub struct DeadlockApp {
     pub hero_tracker: HeroTracker,
     pub config_menu_open: bool,
     pub rebinding: Option<RebindTarget>,
+    pub rebind_blocked_keys: HashSet<u16>,
     pub last_box_rem: Option<u32>,
     pub last_raw_ocr: Option<u32>,
     pub last_log_poll_instant: Instant,
     pub current_window_size: Option<Vec2>,
     pub last_applied_scale: f32,
     pub last_applied_ppp: f32,
+    pub dpi_scale: f32,
     pub screen_w: i32,
     pub screen_h: i32,
     pub position_synced: bool,
@@ -124,12 +114,14 @@ impl DeadlockApp {
             hero_tracker,
             config_menu_open: false,
             rebinding: None,
+            rebind_blocked_keys: HashSet::new(),
             last_box_rem: None,
             last_raw_ocr: None,
             last_log_poll_instant: Instant::now(),
             current_window_size: None,
             last_applied_scale: initial_scale,
             last_applied_ppp: 1.0,
+            dpi_scale: 1.0,
             screen_w: 1920,
             screen_h: 1080,
             position_synced: false,
@@ -148,14 +140,12 @@ impl DeadlockApp {
         if received_msg {
             self.last_raw_ocr = latest_reading;
             if let Some(reading) = latest_reading {
-                if self.clock.feed_ocr_reading(Some(reading)) {
-                    self.last_tick_instant = Instant::now();
-                }
+                self.clock.feed_ocr_reading(Some(reading));
+                self.last_tick_instant = Instant::now();
             } else {
                 // Background OCR sent None (no valid clock found in ROI)
                 if self.clock.feed_inactivity_tick() {
-                    self.triggered_alerts.clear();
-                    self.triggered_warnings.clear();
+                    self.reset_match();
                 }
             }
         }
@@ -213,7 +203,9 @@ impl DeadlockApp {
                 }
             } else if status == EventStatus::Active && !self.triggered_alerts.contains(&key) {
                 self.triggered_alerts.insert(key);
-                trigger_active = true;
+                if event.kind != EventKind::BoxRoute {
+                    trigger_active = true;
+                }
             }
         }
 
@@ -237,7 +229,12 @@ impl DeadlockApp {
     pub fn reload_config(&mut self, screen_w: i32, screen_h: i32) {
         self.screen_w = screen_w;
         self.screen_h = screen_h;
-        self.config = OverlayConfig::load_or_create(&self.config_path, screen_w, screen_h);
+        self.config = OverlayConfig::load_or_create_with_dpi(
+            &self.config_path,
+            screen_w,
+            screen_h,
+            self.dpi_scale,
+        );
         let custom_log = self.config.custom_log_path.as_ref().map(std::path::PathBuf::from);
         self.hero_tracker = HeroTracker::new(custom_log);
         if !self.config.last_hero.is_empty() && self.config.last_hero != "Auto" {
@@ -278,6 +275,7 @@ impl eframe::App for DeadlockApp {
             s.visuals.window_fill = Color32::TRANSPARENT;
             s.visuals.panel_fill = Color32::TRANSPARENT;
             s.visuals.widgets.active.expansion = 0.0;
+            s.visuals.widgets.active.bg_stroke = Stroke::NONE;
             s.visuals.widgets.hovered.expansion = 0.0;
         });
 
@@ -291,15 +289,17 @@ impl eframe::App for DeadlockApp {
         if is_game_running && !is_interactive {
             self.config_menu_open = false;
             self.rebinding = None;
+            self.rebind_blocked_keys.clear();
         }
 
         // Process key rebinding if active
         if let Some(target) = self.rebinding {
             let allow_tab = target == RebindTarget::Passthrough;
-            if let Some(vk) = poll_key_for_rebinding(allow_tab) {
+            if let Some(vk) = poll_key_for_rebinding(allow_tab, &mut self.rebind_blocked_keys) {
                 if vk == 0 {
                     // Esc pressed: cancel rebinding
                     self.rebinding = None;
+                    self.rebind_blocked_keys.clear();
                 } else {
                     match target {
                         RebindTarget::BoxTimer => self.config.key_box_timer = vk,
@@ -308,6 +308,7 @@ impl eframe::App for DeadlockApp {
                     }
                     let _ = self.config.save_to_file(&self.config_path);
                     self.rebinding = None;
+                    self.rebind_blocked_keys.clear();
                 }
             }
         }
@@ -315,12 +316,15 @@ impl eframe::App for DeadlockApp {
         if is_game_running {
             self.update_timing();
         } else {
-            // Game not running: drain OCR messages and keep clock reset
+            // Game not running: drain OCR messages and reset match state cleanly
             while self.ocr_rx.try_recv().is_ok() {}
             self.last_raw_ocr = None;
-            self.clock.reset();
-            self.triggered_alerts.clear();
-            self.triggered_warnings.clear();
+            if self.clock.is_active()
+                || self.clock.match_state() != MatchState::Waiting
+                || self.scheduler.boxes.is_active(self.clock.current_seconds())
+            {
+                self.reset_match();
+            }
         }
 
         let current_time = self.clock.current_seconds();
@@ -628,6 +632,7 @@ impl eframe::App for DeadlockApp {
                     let btn = ui.add(egui::Button::new(RichText::new(btn_text).size(9.5)));
                     if btn.clicked() {
                         self.rebinding = Some(RebindTarget::BoxTimer);
+                        self.rebind_blocked_keys = collect_pressed_rebind_keys(false);
                     }
                 });
 
@@ -646,6 +651,7 @@ impl eframe::App for DeadlockApp {
                     let btn = ui.add(egui::Button::new(RichText::new(btn_text).size(9.5)));
                     if btn.clicked() {
                         self.rebinding = Some(RebindTarget::Interactive);
+                        self.rebind_blocked_keys = collect_pressed_rebind_keys(false);
                     }
                 });
 
@@ -664,6 +670,7 @@ impl eframe::App for DeadlockApp {
                     let btn = ui.add(egui::Button::new(RichText::new(btn_text).size(9.5)));
                     if btn.clicked() {
                         self.rebinding = Some(RebindTarget::Passthrough);
+                        self.rebind_blocked_keys = collect_pressed_rebind_keys(true);
                     }
                 });
 

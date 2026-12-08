@@ -66,8 +66,7 @@ impl OverlayConfig {
         Self::default_for_resolution_and_dpi(screen_width, screen_height, 1.0)
     }
 
-    /// Serializes configuration values to a plain-text key-value file.
-    pub fn save_to_file<P: AsRef<Path>>(&self, path: P) -> std::io::Result<()> {
+    fn write_config_to<P: AsRef<Path>>(&self, path: P) -> std::io::Result<()> {
         let mut file = File::create(path)?;
         writeln!(file, "win_x={}", self.win_x)?;
         writeln!(file, "win_y={}", self.win_y)?;
@@ -95,9 +94,31 @@ impl OverlayConfig {
         file.flush()
     }
 
-    /// Deserializes configuration values from a file, falling back gracefully on missing values.
-    pub fn load_from_file<P: AsRef<Path>>(path: P, fallback_width: i32, fallback_height: i32) -> Self {
-        let mut config = Self::default_for_resolution(fallback_width, fallback_height);
+    /// Serializes configuration values atomically to a plain-text key-value file.
+    pub fn save_to_file<P: AsRef<Path>>(&self, path: P) -> std::io::Result<()> {
+        let target = path.as_ref();
+        let mut tmp_name = target.as_os_str().to_os_string();
+        tmp_name.push(".tmp");
+        let tmp_path = PathBuf::from(tmp_name);
+
+        if self.write_config_to(&tmp_path).is_ok() {
+            if std::fs::rename(&tmp_path, target).is_ok() {
+                return Ok(());
+            }
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+
+        self.write_config_to(target)
+    }
+
+    /// Deserializes configuration values from a file with DPI-aware defaults.
+    pub fn load_from_file_with_dpi<P: AsRef<Path>>(
+        path: P,
+        fallback_width: i32,
+        fallback_height: i32,
+        dpi_scale: f32,
+    ) -> Self {
+        let mut config = Self::default_for_resolution_and_dpi(fallback_width, fallback_height, dpi_scale);
 
         let file = match File::open(path) {
             Ok(f) => f,
@@ -136,12 +157,12 @@ impl OverlayConfig {
                     }
                     "roi_w" => {
                         if let Ok(v) = val.parse::<i32>() {
-                            config.roi_w = v;
+                            config.roi_w = v.max(1);
                         }
                     }
                     "roi_h" => {
                         if let Ok(v) = val.parse::<i32>() {
-                            config.roi_h = v;
+                            config.roi_h = v.max(1);
                         }
                     }
                     "last_hero" => {
@@ -161,12 +182,16 @@ impl OverlayConfig {
                     }
                     "hud_scale" => {
                         if let Ok(v) = val.parse::<f32>() {
-                            config.hud_scale = v;
+                            if v.is_finite() {
+                                config.hud_scale = v.clamp(0.50, 2.00);
+                            }
                         }
                     }
                     "bg_opacity" => {
                         if let Ok(v) = val.parse::<f32>() {
-                            config.bg_opacity = v;
+                            if v.is_finite() {
+                                config.bg_opacity = v.clamp(0.10, 1.00);
+                            }
                         }
                     }
                     "key_box_timer" => {
@@ -195,7 +220,7 @@ impl OverlayConfig {
                         }
                     }
                     "log_path" => {
-                        let trimmed = val.trim();
+                        let trimmed = val.trim().trim_matches('"');
                         if !trimmed.is_empty() {
                             config.custom_log_path = Some(trimmed.to_string());
                         }
@@ -206,6 +231,11 @@ impl OverlayConfig {
         }
 
         config
+    }
+
+    /// Deserializes configuration values from a file, falling back gracefully on missing values.
+    pub fn load_from_file<P: AsRef<Path>>(path: P, fallback_width: i32, fallback_height: i32) -> Self {
+        Self::load_from_file_with_dpi(path, fallback_width, fallback_height, 1.0)
     }
 
     /// Resolves configuration path relative to the provided APPDATA directory, or falls back to local file.
@@ -257,7 +287,7 @@ impl OverlayConfig {
     ) -> Self {
         let p = path.as_ref();
         if p.exists() {
-            let mut config = Self::load_from_file(p, fallback_width, fallback_height);
+            let mut config = Self::load_from_file_with_dpi(p, fallback_width, fallback_height, dpi_scale);
             let orig_x = config.win_x;
             let orig_y = config.win_y;
             config.clamp_to_screen(fallback_width, fallback_height);

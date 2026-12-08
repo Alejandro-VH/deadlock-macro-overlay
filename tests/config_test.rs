@@ -271,3 +271,59 @@ fn test_config_passthrough_key_and_custom_log_path() {
 
     let _ = std::fs::remove_file(test_path);
 }
+
+#[test]
+fn test_load_from_file_clamps_invalid_hud_scale_and_opacity() {
+    let mut test_path = std::env::temp_dir();
+    test_path.push("test_deadlock_config_clamp.cfg");
+
+    std::fs::write(&test_path, "hud_scale=NaN\nbg_opacity=-1.0\nroi_w=0\nroi_h=-5\n").unwrap();
+    let loaded = OverlayConfig::load_from_file(&test_path, 1920, 1080);
+    assert!((loaded.hud_scale - 1.0).abs() < f32::EPSILON);
+    assert!((loaded.bg_opacity - 0.10).abs() < f32::EPSILON);
+    assert_eq!(loaded.roi_w, 1);
+    assert_eq!(loaded.roi_h, 1);
+
+    std::fs::write(&test_path, "hud_scale=5.0\nbg_opacity=2.5\n").unwrap();
+    let loaded_high = OverlayConfig::load_from_file(&test_path, 1920, 1080);
+    assert!((loaded_high.hud_scale - 2.00).abs() < f32::EPSILON);
+    assert!((loaded_high.bg_opacity - 1.00).abs() < f32::EPSILON);
+
+    std::fs::write(&test_path, "hud_scale=0.0\n").unwrap();
+    let loaded_zero = OverlayConfig::load_from_file(&test_path, 1920, 1080);
+    assert!((loaded_zero.hud_scale - 0.50).abs() < f32::EPSILON);
+
+    let _ = std::fs::remove_file(test_path);
+}
+
+#[test]
+fn test_load_from_file_strips_quotes_from_log_path() {
+    let mut test_path = std::env::temp_dir();
+    test_path.push("test_deadlock_config_quotes.cfg");
+
+    std::fs::write(
+        &test_path,
+        "log_path=\"C:\\Steam\\Deadlock\\console.log\"\n",
+    )
+    .unwrap();
+    let loaded = OverlayConfig::load_from_file(&test_path, 1920, 1080);
+    assert_eq!(
+        loaded.custom_log_path,
+        Some(r"C:\Steam\Deadlock\console.log".to_string())
+    );
+
+    let _ = std::fs::remove_file(test_path);
+}
+
+#[test]
+fn test_load_or_create_with_dpi_preserves_dpi_default_when_hud_scale_missing() {
+    let mut test_path = std::env::temp_dir();
+    test_path.push("test_deadlock_config_partial_dpi.cfg");
+
+    std::fs::write(&test_path, "win_x=100\nwin_y=100\n").unwrap();
+    // 1920 physical / 1.5 DPI = 1280 logical <= 1536 -> compact 0.80 scale
+    let loaded = OverlayConfig::load_or_create_with_dpi(&test_path, 1920, 1080, 1.5);
+    assert!((loaded.hud_scale - 0.80).abs() < f32::EPSILON);
+
+    let _ = std::fs::remove_file(test_path);
+}

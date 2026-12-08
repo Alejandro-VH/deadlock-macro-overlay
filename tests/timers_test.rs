@@ -457,3 +457,45 @@ fn test_clock_filter_pause_detection_and_resume() {
     clock.tick_second();
     assert_eq!(clock.current_seconds(), 123, "Active unpaused clock must resume tick_second increment");
 }
+
+#[test]
+fn test_clock_filter_pause_not_broken_by_rejected_outlier() {
+    let mut clock = ClockFilter::new();
+    clock.feed_ocr_reading(Some(120));
+    for _ in 0..5 {
+        clock.feed_ocr_reading(Some(120));
+    }
+    assert!(clock.is_paused());
+
+    // Single noisy outlier (>3s diff) must be rejected without clearing pause
+    assert!(!clock.feed_ocr_reading(Some(888)));
+    assert!(clock.is_paused());
+    assert_eq!(clock.current_seconds(), 120);
+}
+
+#[test]
+fn test_clock_filter_set_unsupported_mode_clears_pause_and_candidates() {
+    use deadlock_overlay::timers::MatchState;
+    let mut clock = ClockFilter::new();
+    clock.feed_ocr_reading(Some(120));
+    for _ in 0..5 {
+        clock.feed_ocr_reading(Some(120));
+    }
+    assert!(clock.is_paused());
+    // Seed a pending outlier candidate
+    clock.feed_ocr_reading(Some(500));
+
+    clock.set_unsupported_mode("Street Brawl");
+    assert_eq!(
+        clock.match_state(),
+        MatchState::UnsupportedMode("Street Brawl".to_string())
+    );
+    assert!(!clock.is_paused());
+    assert!(!clock.is_active());
+    assert_eq!(clock.current_seconds(), 0);
+
+    // Recovering to InMatch should not carry stale pause or candidate state
+    clock.feed_ocr_reading(Some(10));
+    assert!(!clock.is_paused());
+    assert_eq!(clock.current_seconds(), 10);
+}
