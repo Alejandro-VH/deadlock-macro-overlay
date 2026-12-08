@@ -598,7 +598,7 @@ impl ClockFilter {
     pub fn feed_ocr_reading(&mut self, raw_time: Option<u32>) -> bool {
         if let Some(raw) = raw_time {
             self.inactivity_ticks = 0;
-            if self.match_state != MatchState::InMatch && !matches!(self.match_state, MatchState::UnsupportedMode(_)) {
+            if self.match_state != MatchState::InMatch {
                 self.match_state = MatchState::InMatch;
             }
 
@@ -669,11 +669,11 @@ impl ClockFilter {
     }
 
     /// Advances inactivity counter when no valid OCR reading is present.
-    /// Resets match back to Waiting state after 10 consecutive ticks.
+    /// Resets match back to Waiting state after 150 consecutive ticks (~60s at 400ms/tick).
     pub fn feed_inactivity_tick(&mut self) -> bool {
         if self.match_state == MatchState::InMatch {
             self.inactivity_ticks = self.inactivity_ticks.saturating_add(1);
-            if self.inactivity_ticks >= 10 {
+            if self.inactivity_ticks >= 150 {
                 self.reset();
                 return true;
             }

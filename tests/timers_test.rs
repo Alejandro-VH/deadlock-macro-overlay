@@ -374,21 +374,37 @@ fn test_clock_filter_transitions_to_in_match_on_valid_ocr() {
 }
 
 #[test]
-fn test_clock_filter_watchdog_resets_after_ten_inactivity_ticks() {
+fn test_clock_filter_watchdog_resets_after_150_inactivity_ticks() {
     use deadlock_overlay::timers::MatchState;
     let mut clock = ClockFilter::new();
     clock.feed_ocr_reading(Some(120));
     assert_eq!(clock.match_state(), MatchState::InMatch);
 
-    for _ in 0..9 {
+    for _ in 0..149 {
         assert!(!clock.feed_inactivity_tick());
         assert_eq!(clock.match_state(), MatchState::InMatch);
     }
 
-    // 10th consecutive inactivity tick triggers reset to Waiting
+    // 150th consecutive inactivity tick (~60s) triggers reset to Waiting
     assert!(clock.feed_inactivity_tick());
     assert_eq!(clock.match_state(), MatchState::Waiting);
     assert_eq!(clock.current_seconds(), 0);
+}
+
+#[test]
+fn test_clock_filter_recovers_from_unsupported_mode_on_valid_ocr() {
+    use deadlock_overlay::timers::MatchState;
+    let mut clock = ClockFilter::new();
+    clock.set_unsupported_mode("Street Brawl");
+    assert_eq!(
+        clock.match_state(),
+        MatchState::UnsupportedMode("Street Brawl".to_string())
+    );
+
+    // Valid OCR reading overrides stale/unsupported mode state
+    clock.feed_ocr_reading(Some(90));
+    assert_eq!(clock.match_state(), MatchState::InMatch);
+    assert_eq!(clock.current_seconds(), 90);
 }
 
 #[test]

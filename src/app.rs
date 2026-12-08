@@ -168,17 +168,22 @@ impl DeadlockApp {
         // Poll Deadlock console.log every 1 second for hero spawns, match disconnect, and game modes
         if self.last_log_poll_instant.elapsed() >= Duration::from_secs(1) {
             let (_, match_ended, mode) = self.hero_tracker.poll_log_events();
-            if match_ended {
+            let ocr_active = self.last_raw_ocr.is_some();
+            if match_ended && !ocr_active {
                 self.reset_match();
             } else if let Some(m) = mode {
                 match m {
                     DetectedGameMode::StreetBrawl => {
-                        self.clock.set_unsupported_mode("Street Brawl");
-                        self.triggered_alerts.clear();
-                        self.triggered_warnings.clear();
+                        if !ocr_active {
+                            self.clock.set_unsupported_mode("Street Brawl");
+                            self.triggered_alerts.clear();
+                            self.triggered_warnings.clear();
+                        }
                     }
                     DetectedGameMode::Hideout => {
-                        self.reset_match();
+                        if !ocr_active {
+                            self.reset_match();
+                        }
                     }
                     DetectedGameMode::Standard6v6 => {
                         if matches!(self.clock.match_state(), MatchState::UnsupportedMode(_)) {
@@ -267,15 +272,13 @@ impl eframe::App for DeadlockApp {
             o.zoom_with_keyboard = false;
         });
 
-        // 3. Disable text selection, widget focus expansion rings, and focus strokes; enforce transparent backdrop
+        // 3. Disable text selection and widget focus expansion rings; enforce transparent backdrop
         ctx.style_mut(|s| {
             s.interaction.selectable_labels = false;
             s.visuals.window_fill = Color32::TRANSPARENT;
             s.visuals.panel_fill = Color32::TRANSPARENT;
             s.visuals.widgets.active.expansion = 0.0;
             s.visuals.widgets.hovered.expansion = 0.0;
-            s.visuals.selection.stroke = Stroke::NONE;
-            s.visuals.selection.bg_fill = Color32::TRANSPARENT;
         });
 
         // 4. Apply configured HUD scale via zoom factor to preserve native OS DPI scaling
@@ -664,33 +667,12 @@ impl eframe::App for DeadlockApp {
                     }
                 });
 
-                // OCR Diagnostic Status
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Estado OCR:")
-                            .size(10.0)
-                            .color(Color32::from_rgb(203, 213, 225)),
-                    );
-                    let (status_text, status_color) = if !is_game_running {
-                        ("Inactivo (esperando juego)".to_string(), Color32::from_rgb(148, 163, 184))
-                    } else if let Some(raw) = self.last_raw_ocr {
-                        (format!("Leyendo: {}", format_time_mmss(raw)), Color32::from_rgb(74, 222, 128))
-                    } else {
-                        ("Buscando reloj...".to_string(), Color32::from_rgb(251, 191, 36))
-                    };
-                    ui.label(
-                        RichText::new(status_text)
-                            .size(10.0)
-                            .color(status_color),
-                    );
-                });
-
                 ui.add_space(2.0);
 
                 // 30s Audio Alert Toggle
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Aviso 30s:")
+                        RichText::new("Aviso 30s antes:")
                             .size(10.0)
                             .color(Color32::from_rgb(203, 213, 225)),
                     );
